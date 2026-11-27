@@ -1,4 +1,23 @@
-# v2s
+# v2s (Cinema & F1 Fork)
+
+> [!NOTE]
+> **Original Project & Author Attribution**
+> This repository is a customized fork of **[franklioxygen/v2s](https://github.com/franklioxygen/v2s)** created by **[Peifan Li (@franklioxygen)](https://github.com/franklioxygen)** (MIT License). All core architecture, app audio capture, and Apple Speech/Translation integration belong to the original author.
+
+## What's Changed in This Fork (and Why)
+
+Tuned specifically for distraction-free movie watching and live Formula 1 broadcasts on macOS (e.g. Apple TV App):
+
+| Modification | Purpose & Effect |
+| --- | --- |
+| **Auto-hide left control bar & right scrollbar, remove white border** | Keeps the subtitle area completely unobstructed during playback and lets mouse clicks pass through; controls smoothly fade in only when hovering near the left/right edges of the subtitle bar. |
+| **Cinema-style clearing on silence** | Shows only the active spoken line instead of permanently stacking dimmed past lines on screen, and smoothly fades out the background box during silence (full history is still accessible by scrolling up on the right edge or opening Transcript). |
+| **Shorter subtitle hold duration (0.9–3.0 s)** | Reduces linger time from up to 6.2 s so old subtitles don't stay on screen into the next scene during fast movie dialogue or live commentary. |
+| **Disable flickering half-sentence drafts & wait for final translation** | Stops mid-sentence jumping/rewriting from the low-latency preview model and avoids briefly flashing untranslated English before the Chinese line appears. |
+| **Low-latency pause & long-sentence commits** | Lifts the 28-char VAD fast-commit cap to 200 chars, commits unpunctuated pauses after ~0.4 s instead of waiting for `isFinal`, immediately commits earlier finished sentences in multi-sentence speech, and lowers run-on splitting from 160 to 52 chars (preferring commas/semicolons) — cutting lag significantly during non-stop F1 commentary and long monologues. |
+| **Built-in 120+ Formula 1 Chinese glossary** | One-time seed on first launch covering pit strategy, flags, safety car, tyres, track terms, teams, and active drivers; improves both Apple Speech contextual recognition and Chinese subtitle accuracy while avoiding common movie words (e.g. standalone `box`, `hard`, `soft`). |
+
+---
 
 <p align="center">
   <img src="Assets.xcassets/AppIcon.appiconset/AppIcon-256.png" alt="v2s app icon" width="256" height="256">
@@ -25,15 +44,6 @@
 <p align="center">
   <img src="https://github.com/user-attachments/assets/449039ee-c329-426e-a55b-ab6660c56ca7" alt="Screenshot 2026-03-25 at 1 10 39 PM" width="500">
 </p>
-
-## Fork Customizations (Cinema & F1 Edition)
-
-This fork of [franklioxygen/v2s](https://github.com/franklioxygen/v2s) (based on `v0.3.42`, MIT License) is tuned for distraction-free movie watching and live Formula 1 broadcasts on macOS:
-
-- **Auto-hiding overlay chrome**: The left 4-button control strip and right history scrollbar stay completely hidden (and click-through) during playback, fading in only when hovering near the left/right edges of the subtitle bar. The outer white border is removed.
-- **Cinema-style subtitle clearing**: Only active live captions are shown during playback (history lines stay hidden unless manually scrolled up or opened in Transcript), and the subtitle background smoothly fades out during silence.
-- **Shorter hold & lower latency**: Tuned caption display duration (0.9–3.0 s), disabled flickering half-sentence draft rewrites, and tightened VAD/silence commit windows and run-on clause splitting (52 chars) for fast live commentary.
-- **Built-in F1 Chinese glossary**: Pre-seeds 120+ Formula 1 terms (pit strategy, flags, tyres, track terms, teams, and drivers) on first launch to boost both Apple Speech recognition and Chinese subtitle accuracy without interfering with movie dialogue.
 
 ## Why v2s
 
@@ -128,4 +138,4 @@ swift build -c release --arch x86_64
 
 ## License
 
-MIT
+MIT — Original work by [Peifan Li (@franklioxygen)](https://github.com/franklioxygen) ([franklioxygen/v2s](https://github.com/franklioxygen/v2s)).
