@@ -242,8 +242,20 @@ final class AppModel: ObservableObject {
         }
 
         isBootstrapping = false
+        let f1SeedKey = "v2s.didSeedF1GlossaryV1"
+        var didUpdateInitialDefaults = false
+        if UserDefaults.standard.bool(forKey: f1SeedKey) == false {
+            var mergedGlossary = self.glossary
+            for (term, translation) in Self.defaultF1Glossary where mergedGlossary[term] == nil {
+                mergedGlossary[term] = translation
+            }
+            self.glossary = mergedGlossary
+            self.subtitleMode = .reading
+            UserDefaults.standard.set(true, forKey: f1SeedKey)
+            didUpdateInitialDefaults = true
+        }
         applyStatusMessage()
-        if normalizedOverlayStyle != settings.overlayStyle {
+        if normalizedOverlayStyle != settings.overlayStyle || didUpdateInitialDefaults {
             persistSettings()
         }
         refreshSources()
@@ -1804,64 +1816,9 @@ final class AppModel: ObservableObject {
         targetLanguageID: String
     ) {
         guard liveTranscriptionSession != nil else { return }
-        if let draft, isFinalizedDraftPromotionID(draft.segmentId) {
-            return
-        }
-
         let draftText = sanitizedDisplayText(draft?.sourceText ?? "")
-        let draftPromotionID = draft?.segmentId
-        if draftText.isEmpty {
-            // An empty recognizer update is not a replacement caption. Final
-            // results may still be queued, so retain the draft until its own
-            // committed caption, a newer draft, or a session reset replaces it.
-            return
-        }
-
-        cancelCommittedCaptionArchive()
-        activeDraftSourceLanguageID = sourceLanguageID
-        activeDraftTargetLanguageID = targetLanguageID
-        overlayState?.draftSourceText = draftText
-        overlayState?.draftStablePrefixLength = min(draft?.stablePrefixLength ?? 0, draftText.count)
-        overlayState?.draftPromotionID = draftPromotionID
-        overlayState?.sourceName = source.name
-        overlayState?.clearDraftTranslationIfMismatched(
-            sourceText: draftText,
-            promotionID: draftPromotionID
-        )
-
-        dismissListeningPlaceholderIfNeeded()
-
-        let stablePrefix = String(draftText.prefix(min(draft?.stablePrefixLength ?? 0, draftText.count)))
-        lastDraftStablePrefix = stablePrefix
-
-        guard draftText != lastDraftTranslationSource
-                || draftPromotionID != lastDraftTranslationPromotionID
-                || source.id != lastDraftSourceID else {
-            return
-        }
-        lastDraftSourceID = source.id
-        lastDraftTranslationSource = draftText
-        lastDraftTranslationPromotionID = draftPromotionID
-
-        if shouldReserveDraftTranslationSlot(
-            sourceLanguageID: sourceLanguageID,
-            targetLanguageID: targetLanguageID
-        ) {
-            scheduleDraftTranslation(
-                for: draftText,
-                promotionID: draftPromotionID,
-                sourceLanguageID: sourceLanguageID,
-                targetLanguageID: targetLanguageID
-            )
-        } else {
-            draftTranslationTask?.cancel()
-            draftTranslationTask = nil
-            draftTranslationGeneration &+= 1
-            overlayState?.setDraftTranslation(
-                draftText,
-                sourceText: draftText,
-                promotionID: draftPromotionID
-            )
+        if draftText.isEmpty == false {
+            dismissListeningPlaceholderIfNeeded()
         }
     }
 
@@ -2417,6 +2374,20 @@ final class AppModel: ObservableObject {
     /// translations fill in as they arrive.
     private func processCaptionQueueIfNeeded() {
         while liveTranscriptionSession != nil, let caption = pendingCaptions.first {
+            let needsTranslation = caption.sourceLanguageID != caption.targetLanguageID
+            let hasReadyTranslation = initialCaptionTranslation(for: caption) != nil
+            let isStillTranslating = captionTranslationTasks[caption.id] != nil
+            let waitedEnough = Date().timeIntervalSince(caption.enqueuedAt) >= 1.5
+            if needsTranslation && !hasReadyTranslation && isStillTranslating && !waitedEnough {
+                let remaining = max(0.05, 1.5 - Date().timeIntervalSince(caption.enqueuedAt))
+                let captionID = caption.id
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                    guard let self, self.pendingCaptions.first?.id == captionID else { return }
+                    self.processCaptionQueueIfNeeded()
+                }
+                break
+            }
             pendingCaptions.removeFirst()
             showCaption(caption)
         }
@@ -2748,8 +2719,8 @@ final class AppModel: ObservableObject {
                 return
             }
 
-            updateReadyCaptionTranslation(translatedText, for: caption.id)
             captionTranslationTasks[caption.id] = nil
+            updateReadyCaptionTranslation(translatedText, for: caption.id)
         }
     }
 
@@ -2769,6 +2740,8 @@ final class AppModel: ObservableObject {
             translationCoordinator.consecutiveTimeouts = 0
             applyLateCaptionTranslation(translatedText, for: captionID)
         }
+
+        processCaptionQueueIfNeeded()
     }
 
     /// shouldCacheReadyCaptionTranslation
@@ -3154,39 +3127,39 @@ final class AppModel: ObservableObject {
                 || (0xAC00...0xD7AF).contains($0.value)
         }
 
-        let cps: Double = isCJK ? 7.0 : 13.5
+        let cps: Double = isCJK ? 12.0 : 20.0
         var readingTime = charCount / cps
 
         // Bilingual factor: both source and translation shown simultaneously
         if showsOriginalSubtitle && showsTranslatedSubtitle && inputLanguageID != outputLanguageID {
-            readingTime *= 1.15
+            readingTime *= 1.1
         }
 
         // Min hold based on length tier
         let minHold: Double
         switch charCount {
-        case ..<10:   minHold = 1.2
-        case 10..<21: minHold = 1.6
-        default:      minHold = 2.0
+        case ..<10:   minHold = 0.9
+        case 10..<21: minHold = 1.2
+        default:      minHold = 1.5
         }
 
         let maxHold: Double
         if showsTranslatedSubtitle {
             if isCJK {
                 switch charCount {
-                case ..<24:  maxHold = 4.5
-                case ..<36:  maxHold = 5.4
-                default:     maxHold = 6.2
+                case ..<24:  maxHold = 2.2
+                case ..<36:  maxHold = 2.6
+                default:     maxHold = 3.0
                 }
             } else {
                 switch charCount {
-                case ..<48:  maxHold = 4.5
-                case ..<72:  maxHold = 5.4
-                default:     maxHold = 6.2
+                case ..<48:  maxHold = 2.2
+                case ..<72:  maxHold = 2.6
+                default:     maxHold = 3.0
                 }
             }
         } else {
-            maxHold = 4.5
+            maxHold = 2.4
         }
 
         return min(max(minHold, readingTime), maxHold)
@@ -3238,7 +3211,7 @@ private enum StatusDescriptor: Equatable {
 private extension AppModel {
     static let overlayHistoryLimit = 120
     static let draftRowTranslationAttempts = 3
-    static let committedCaptionIdleArchiveDelay: TimeInterval = 0.9
+    static let committedCaptionIdleArchiveDelay: TimeInterval = 0.5
     static let archivedCaptionReplaySuppressionWindow: TimeInterval = 1.8
     static let archivedCaptionReplaySimilarityThreshold = 0.18
     static let archivedCaptionNearDuplicateMinimumLength = 8
@@ -3249,6 +3222,166 @@ private extension AppModel {
     static let captionComparisonTrimCharacterSet = CharacterSet.whitespacesAndNewlines
         .union(.punctuationCharacters)
         .union(.symbols)
+
+    static let defaultF1Glossary: [String: String] = [
+        // 策略与进站
+        "box box": "进站进站",
+        "box, box": "进站进站",
+        "box this lap": "本圈进站",
+        "pit stop": "进站换胎",
+        "pit lane": "维修区通道",
+        "pit wall": "维修区指挥墙",
+        "undercut": "早进站超车",
+        "overcut": "晚进站超车",
+        "double stack": "双车连进",
+        "stint": "赛段",
+        "team orders": "车队指令",
+        "team radio": "车队无线电",
+        "race engineer": "比赛工程师",
+
+        // 旗帜与安全车
+        "Safety Car": "安全车",
+        "Virtual Safety Car": "虚拟安全车",
+        "VSC": "虚拟安全车",
+        "red flag": "红旗",
+        "yellow flag": "黄旗",
+        "blue flag": "蓝旗",
+        "black and white flag": "黑白旗警告",
+        "checkered flag": "格子旗",
+        "chequered flag": "格子旗",
+        "stewards": "赛会干事",
+        "track limits": "赛道限制",
+        "time penalty": "加时处罚",
+        "grid penalty": "罚退发车",
+        "drive-through penalty": "通过维修区处罚",
+        "stop-and-go penalty": "进站罚停",
+
+        // 比赛环节与发车
+        "Grand Prix": "大奖赛",
+        "pole position": "杆位",
+        "front row": "头排发车",
+        "qualifying": "排位赛",
+        "sprint race": "冲刺赛",
+        "sprint qualifying": "冲刺排位赛",
+        "sprint shootout": "冲刺排位赛",
+        "formation lap": "暖胎圈",
+        "out lap": "出场圈",
+        "in lap": "进站圈",
+        "flying lap": "飞驰圈",
+        "cooldown lap": "冷却圈",
+        "fastest lap": "最快圈速",
+        "standing start": "静态发车",
+        "rolling start": "滚动发车",
+        "jump start": "抢跑",
+        "podium": "领奖台",
+        "parc ferme": "车检区",
+        "parc fermé": "车检区",
+        "DNF": "退赛",
+        "constructors' championship": "车队总冠军",
+        "drivers' championship": "车手总冠军",
+
+        // 轮胎与空气动力学/操控
+        "soft tyres": "软胎",
+        "soft tires": "软胎",
+        "medium tyres": "中性胎",
+        "medium tires": "中性胎",
+        "hard tyres": "硬胎",
+        "hard tires": "硬胎",
+        "intermediates": "半雨胎",
+        "inters": "半雨胎",
+        "full wets": "全雨胎",
+        "slicks": "光头胎",
+        "tyre degradation": "轮胎衰减",
+        "tire degradation": "轮胎衰减",
+        "graining": "轮胎颗粒化",
+        "blistering": "轮胎起泡",
+        "lock up": "轮胎锁死",
+        "lock-up": "轮胎锁死",
+        "DRS": "DRS",
+        "dirty air": "脏空气",
+        "clean air": "干净空气",
+        "slipstream": "尾流",
+        "downforce": "下压力",
+        "porpoising": "海豚跳",
+        "oversteer": "转向过度",
+        "understeer": "转向不足",
+        "power unit": "动力单元",
+
+        // 赛道结构
+        "apex": "弯心",
+        "chicane": "减速弯",
+        "hairpin": "发卡弯",
+        "kerb": "路肩",
+        "kerbs": "路肩",
+        "gravel trap": "砂石缓冲区",
+        "run-off area": "缓冲区",
+
+        // 车队
+        "Red Bull": "红牛",
+        "Scuderia Ferrari": "法拉利",
+        "Ferrari": "法拉利",
+        "Mercedes": "梅赛德斯",
+        "McLaren": "迈凯伦",
+        "Aston Martin": "阿斯顿·马丁",
+        "Alpine": "阿尔派",
+        "Williams": "威廉姆斯",
+        "Haas": "哈斯",
+        "Racing Bulls": "小红牛",
+        "Audi": "奥迪",
+        "Cadillac": "凯迪拉克",
+        "Sauber": "索伯",
+
+        // 车手
+        "Max Verstappen": "维斯塔潘",
+        "Verstappen": "维斯塔潘",
+        "Lewis Hamilton": "汉密尔顿",
+        "Hamilton": "汉密尔顿",
+        "Charles Leclerc": "勒克莱尔",
+        "Leclerc": "勒克莱尔",
+        "Lando Norris": "诺里斯",
+        "Norris": "诺里斯",
+        "Oscar Piastri": "皮亚斯特里",
+        "Piastri": "皮亚斯特里",
+        "George Russell": "拉塞尔",
+        "Russell": "拉塞尔",
+        "Kimi Antonelli": "安东内利",
+        "Antonelli": "安东内利",
+        "Fernando Alonso": "阿隆索",
+        "Alonso": "阿隆索",
+        "Lance Stroll": "斯特罗尔",
+        "Stroll": "斯特罗尔",
+        "Carlos Sainz": "塞恩斯",
+        "Sainz": "塞恩斯",
+        "Alex Albon": "阿尔本",
+        "Albon": "阿尔本",
+        "Pierre Gasly": "加斯利",
+        "Gasly": "加斯利",
+        "Esteban Ocon": "奥康",
+        "Ocon": "奥康",
+        "Oliver Bearman": "贝尔曼",
+        "Bearman": "贝尔曼",
+        "Nico Hulkenberg": "霍肯伯格",
+        "Hulkenberg": "霍肯伯格",
+        "Gabriel Bortoleto": "博托莱托",
+        "Bortoleto": "博托莱托",
+        "Yuki Tsunoda": "角田裕毅",
+        "Tsunoda": "角田裕毅",
+        "Liam Lawson": "劳森",
+        "Lawson": "劳森",
+        "Isack Hadjar": "哈贾尔",
+        "Hadjar": "哈贾尔",
+        "Franco Colapinto": "科拉平托",
+        "Colapinto": "科拉平托",
+        "Jack Doohan": "杜汉",
+        "Doohan": "杜汉",
+        "Sergio Perez": "佩雷兹",
+        "Perez": "佩雷兹",
+        "Valtteri Bottas": "博塔斯",
+        "Bottas": "博塔斯",
+        "Zhou Guanyu": "周冠宇",
+        "Arvid Lindblad": "林德布拉德",
+        "Lindblad": "林德布拉德"
+    ]
 }
 
 private struct RecentRecognizedCaption {

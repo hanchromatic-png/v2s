@@ -34,9 +34,16 @@ struct OverlayView: View {
     private var subtitleContent: some View {
         Group {
             if let state = model.overlayState {
+                let hasActiveLiveContent = hasCommittedCaption(state) || showsDraftLayer(state)
+                let showsHistoryInOverlay = model.overlayHistoryScrollOffset > 0
+                let hasVisibleOverlayContent = hasActiveLiveContent
+                    || (showsHistoryInOverlay && state.history.isEmpty == false)
+
                 GeometryReader { proxy in
                     let availableHistoryHeight = availableHistoryHeight(for: proxy.size.height, state: state)
-                    let visibleHistoryEntries = historyVisibleEntries(from: state.history, availableHeight: availableHistoryHeight)
+                    let visibleHistoryEntries = showsHistoryInOverlay
+                        ? historyVisibleEntries(from: state.history, availableHeight: availableHistoryHeight)
+                        : []
                     let visibleHistoryCount = visibleHistoryEntries.count
 
                     ZStack(alignment: .bottom) {
@@ -49,7 +56,7 @@ struct OverlayView: View {
                                 )
                             }
 
-                            if hasCommittedCaption(state) || showsDraftLayer(state) {
+                            if hasActiveLiveContent {
                                 liveLayers(state)
                                     .background(liveLayersHeightReader)
                             }
@@ -100,10 +107,10 @@ struct OverlayView: View {
                 // spend the full bottom edge budget when the window is shrunk.
                 .padding(.top, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(backgroundView)
-                .overlay(
-                    RoundedRectangle(cornerRadius: OverlayPanelMetrics.cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                .background(
+                    backgroundView
+                        .opacity(hasVisibleOverlayContent ? 1.0 : 0.0)
+                        .animation(.easeOut(duration: 0.22), value: hasVisibleOverlayContent)
                 )
             }
         }
@@ -199,7 +206,7 @@ struct OverlayView: View {
     }
 
     private func showsDraftLayer(_ state: OverlayPreviewState) -> Bool {
-        state.hasActiveDraftLayer && model.draftRows.isEmpty == false
+        false
     }
 
     private func historyEntry(
@@ -751,16 +758,14 @@ struct OverlayHistoryScrollbarView: View {
                 ZStack(alignment: .bottom) {
                     ZStack(alignment: .top) {
                         Capsule()
-                            .fill(Color.white.opacity(0.035 + (0.055 * revealProgress)))
+                            .fill(Color.white.opacity(0.09 * revealProgress))
                             .frame(width: trackWidth)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                         Capsule()
                             .fill(
                                 Color.white.opacity(
-                                    metrics.canScroll
-                                        ? (0.28 + (0.32 * revealProgress))
-                                        : (0.12 + (0.10 * revealProgress))
+                                    (metrics.canScroll ? 0.60 : 0.22) * revealProgress
                                 )
                             )
                             .frame(

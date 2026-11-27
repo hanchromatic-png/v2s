@@ -33,6 +33,7 @@ final class OverlayWindowController {
     private var resizeDragStartTopLeft: NSPoint?
     private var mouseTrackingTimer: Timer?
     private var mouseTrackingMode: MouseTrackingMode = .idle
+    private var areLeftControlsVisible = false
     private var workspaceNotificationCancellable: AnyCancellable?
     private var sourceWindowTrackingTimer: Timer?
     private var lastSourceWindowFrame: NSRect?
@@ -175,22 +176,27 @@ final class OverlayWindowController {
 
         configurePanel(controlsChromePanel, acceptsInput: false, level: .screenSaver)
         controlsChromePanel.contentView = controlsChromeHostingView
+        controlsChromePanel.alphaValue = 0
 
         let controlLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         configurePanel(scrollbarPanel, acceptsInput: true, level: controlLevel)
         scrollbarPanel.contentView = scrollbarHostingView
 
-        configurePanel(moveButtonPanel, acceptsInput: true, level: controlLevel)
+        configurePanel(moveButtonPanel, acceptsInput: false, level: controlLevel)
         moveButtonPanel.contentView = moveButtonHostingView
+        moveButtonPanel.alphaValue = 0
 
-        configurePanel(closeButtonPanel, acceptsInput: true, level: controlLevel)
+        configurePanel(closeButtonPanel, acceptsInput: false, level: controlLevel)
         closeButtonPanel.contentView = closeButtonHostingView
+        closeButtonPanel.alphaValue = 0
 
-        configurePanel(resizeButtonPanel, acceptsInput: true, level: controlLevel)
+        configurePanel(resizeButtonPanel, acceptsInput: false, level: controlLevel)
         resizeButtonPanel.contentView = resizeButtonHostingView
+        resizeButtonPanel.alphaValue = 0
 
-        configurePanel(resetSizeButtonPanel, acceptsInput: true, level: controlLevel)
+        configurePanel(resetSizeButtonPanel, acceptsInput: false, level: controlLevel)
         resetSizeButtonPanel.contentView = resetSizeButtonHostingView
+        resetSizeButtonPanel.alphaValue = 0
 
         applyRecordingVisibility(model.overlayStyle.invisibleInRecording)
     }
@@ -578,13 +584,23 @@ final class OverlayWindowController {
 
     private func fadeInControlPanels() {
         positionPanels()
-        let controlPanels = leftControlPanels + [scrollbarPanel]
-        controlPanels.forEach { $0.alphaValue = 0; $0.orderFront(nil) }
+        scrollbarPanel.alphaValue = 0
+        scrollbarPanel.orderFront(nil)
+
+        let shouldShowLeft = shouldRevealLeftControls(for: NSEvent.mouseLocation)
+        areLeftControlsVisible = shouldShowLeft
+        for buttonPanel in leftControlButtonPanels {
+            buttonPanel.ignoresMouseEvents = !shouldShowLeft
+        }
+        leftControlPanels.forEach { $0.alphaValue = 0; $0.orderFront(nil) }
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            controlPanels.forEach { $0.animator().alphaValue = 1.0 }
+            scrollbarPanel.animator().alphaValue = 1.0
+            if shouldShowLeft {
+                leftControlPanels.forEach { $0.animator().alphaValue = 1.0 }
+            }
         }
     }
 
@@ -598,11 +614,18 @@ final class OverlayWindowController {
             controlPanel.orderFront(nil)
             controlPanel.orderFrontRegardless()
         }
+        scrollbarPanel.alphaValue = 1.0
+        updateLeftControlsVisibility(for: NSEvent.mouseLocation, animated: false, force: true)
     }
 
     private func orderOutAllPanels() {
+        areLeftControlsVisible = false
+        for buttonPanel in leftControlButtonPanels {
+            buttonPanel.ignoresMouseEvents = true
+        }
         panel.orderOut(nil)
         for controlPanel in leftControlPanels + [scrollbarPanel] {
+            controlPanel.alphaValue = 0
             controlPanel.orderOut(nil)
         }
     }
@@ -806,6 +829,7 @@ final class OverlayWindowController {
 
     private func endControlDrag() {
         dragStartTopLeft = nil
+        updateLeftControlsVisibility(for: NSEvent.mouseLocation, animated: true)
     }
 
     private func beginResizeDrag() {
@@ -862,6 +886,7 @@ final class OverlayWindowController {
         resizeDragStartWidth = nil
         resizeDragStartHeight = nil
         resizeDragStartTopLeft = nil
+        updateLeftControlsVisibility(for: NSEvent.mouseLocation, animated: true)
     }
 
     private func resetOverlaySizeToDefault() {
@@ -906,19 +931,65 @@ final class OverlayWindowController {
         mouseTrackingMode = .idle
     }
 
+    private func shouldRevealLeftControls(for mouseLocation: NSPoint) -> Bool {
+        guard panelsShown,
+              geniePhase == .idle,
+              model.isOverlayVisible,
+              model.overlayState != nil else {
+            return false
+        }
+
+        if dragStartTopLeft != nil || resizeDragStartTopLeft != nil {
+            return true
+        }
+
+        return distance(from: mouseLocation, to: controlsChromePanel.frame) <= Self.leftControlsRevealDistance
+    }
+
+    private func updateLeftControlsVisibility(
+        for mouseLocation: NSPoint,
+        animated: Bool = true,
+        force: Bool = false
+    ) {
+        let shouldShow = shouldRevealLeftControls(for: mouseLocation)
+        guard force || shouldShow != areLeftControlsVisible else { return }
+        areLeftControlsVisible = shouldShow
+
+        for buttonPanel in leftControlButtonPanels {
+            buttonPanel.ignoresMouseEvents = !shouldShow
+        }
+
+        let targetAlpha: CGFloat = shouldShow ? 1.0 : 0.0
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = shouldShow ? 0.16 : 0.22
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                for controlPanel in leftControlPanels {
+                    controlPanel.animator().alphaValue = targetAlpha
+                }
+            }
+        } else {
+            for controlPanel in leftControlPanels {
+                controlPanel.alphaValue = targetAlpha
+            }
+        }
+    }
+
     private func updatePassThroughBubble() {
         guard model.isOverlayVisible,
               model.overlayState != nil else {
             interactionState.updateScrollbarRevealProgress(0.0)
             interactionState.updatePassThroughBubble(nil)
+            updateLeftControlsVisibility(for: .zero, animated: true)
             return
         }
 
         let mouseLocation = NSEvent.mouseLocation
         updateMouseTrackingMode(for: mouseLocation)
-        interactionState.updateScrollbarRevealProgress(
-            scrollbarRevealProgress(for: mouseLocation, scrollbarFrame: scrollbarPanel.frame)
-        )
+        updateLeftControlsVisibility(for: mouseLocation, animated: true)
+        let scrollbarProgress = scrollbarRevealProgress(for: mouseLocation, scrollbarFrame: scrollbarPanel.frame)
+        scrollbarPanel.ignoresMouseEvents = scrollbarProgress <= 0.01
+        interactionState.updateScrollbarRevealProgress(scrollbarProgress)
 
         guard model.overlayStyle.clickThrough else {
             interactionState.updatePassThroughBubble(nil)
@@ -931,7 +1002,8 @@ final class OverlayWindowController {
             return
         }
 
-        let interactiveFrames = [scrollbarPanel.frame] + leftControlButtonPanels.map(\.frame)
+        let interactiveFrames = [scrollbarPanel.frame]
+            + (areLeftControlsVisible ? leftControlButtonPanels.map(\.frame) : [])
         guard interactiveFrames.contains(where: { $0.contains(mouseLocation) }) == false else {
             interactionState.updatePassThroughBubble(nil)
             return
@@ -1274,6 +1346,7 @@ private extension OverlayWindowController {
     static let mouseTrackingActivationPadding: CGFloat = 96
     static let passThroughBubbleDiameter: CGFloat = 118
     static let scrollbarRevealDistance: CGFloat = 42
+    static let leftControlsRevealDistance: CGFloat = 48
     static let panelCollectionBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces,
         .canJoinAllApplications,

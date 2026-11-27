@@ -161,10 +161,14 @@ final class SileroVADEngine {
     // MARK: - Private
 
     private static var resourceBundle: Bundle {
+        if Bundle.main.url(forResource: "SileroVAD", withExtension: "mlmodelc") != nil
+            || Bundle.main.url(forResource: "SileroVAD", withExtension: "mlpackage") != nil {
+            return Bundle.main
+        }
 #if SWIFT_PACKAGE
-        Bundle.module
+        return Bundle.module
 #else
-        Bundle.main
+        return Bundle.main
 #endif
     }
 

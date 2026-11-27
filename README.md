@@ -26,6 +26,15 @@
   <img src="https://github.com/user-attachments/assets/449039ee-c329-426e-a55b-ab6660c56ca7" alt="Screenshot 2026-03-25 at 1 10 39 PM" width="500">
 </p>
 
+## Fork Customizations (Cinema & F1 Edition)
+
+This fork of [franklioxygen/v2s](https://github.com/franklioxygen/v2s) (based on `v0.3.42`, MIT License) is tuned for distraction-free movie watching and live Formula 1 broadcasts on macOS:
+
+- **Auto-hiding overlay chrome**: The left 4-button control strip and right history scrollbar stay completely hidden (and click-through) during playback, fading in only when hovering near the left/right edges of the subtitle bar. The outer white border is removed.
+- **Cinema-style subtitle clearing**: Only active live captions are shown during playback (history lines stay hidden unless manually scrolled up or opened in Transcript), and the subtitle background smoothly fades out during silence.
+- **Shorter hold & lower latency**: Tuned caption display duration (0.9–3.0 s), disabled flickering half-sentence draft rewrites, and tightened VAD/silence commit windows and run-on clause splitting (52 chars) for fast live commentary.
+- **Built-in F1 Chinese glossary**: Pre-seeds 120+ Formula 1 terms (pit strategy, flags, tyres, track terms, teams, and drivers) on first launch to boost both Apple Speech recognition and Chinese subtitle accuracy without interfering with movie dialogue.
+
 ## Why v2s
 
 - Follow live conversations with translated subtitles pinned at the top of your screen.

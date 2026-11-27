@@ -2155,25 +2155,36 @@ final class LiveTranscriptionSession: NSObject, @unchecked Sendable {
 
         observeDraftText(text, at: now)
         latestModernText = pendingRawText
-        if let split = committableModernText(in: pendingRawText),
-           split.remainingRawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           SentenceBoundaryHeuristics.endsWithLikelySentenceTerminator(in: text),
-           canFastCommitModernBoundary(at: now) {
-            let committedText = split.committedRawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard committedText.isEmpty == false else {
-                latestModernText = ""
-                if modernHeldFragmentText.isEmpty {
-                    Task { await emitPartialDraft(nil) }
+        if let split = committableModernText(in: pendingRawText) {
+            let remainingTrimmed = split.remainingRawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let canCommitEarlierSentence = remainingTrimmed.isEmpty == false
+            let canFastCommitComplete = remainingTrimmed.isEmpty
+                && SentenceBoundaryHeuristics.endsWithLikelySentenceTerminator(in: text)
+                && canFastCommitModernBoundary(at: now)
+            if canCommitEarlierSentence || canFastCommitComplete {
+                let committedText = split.committedRawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard committedText.isEmpty == false else {
+                    latestModernText = ""
+                    if modernHeldFragmentText.isEmpty {
+                        Task { await emitPartialDraft(nil) }
+                    }
+                    return
+                }
+
+                cancelSilenceTimer()
+                cancelVADSilenceTimer()
+                markModernDraftCommitted(split.committedRawText)
+                latestModernText = split.remainingRawText
+                commitModernText(committedText, clearDraftAfter: remainingTrimmed.isEmpty)
+                if remainingTrimmed.isEmpty == false {
+                    emitDraftUpdate(
+                        from: transcribed,
+                        text: Self.joiningHeldFragment(modernHeldFragmentText, to: remainingTrimmed, languageCode: activeLanguageCode)
+                    )
+                    scheduleSilenceCommit()
                 }
                 return
             }
-
-            cancelSilenceTimer()
-            cancelVADSilenceTimer()
-            markModernDraftCommitted(split.committedRawText)
-            latestModernText = split.remainingRawText
-            commitModernText(committedText, clearDraftAfter: true)
-            return
         }
 
         if let split = Self.runOnDraftSplit(in: pendingRawText) {
@@ -2671,12 +2682,12 @@ final class LiveTranscriptionSession: NSObject, @unchecked Sendable {
         }
 
         let stableForMs = Int(now.timeIntervalSince(lastDraftTextChangeTime) * 1000)
-        let minimumStableMs = max(vadSilenceCommitDeadlineMs, 260)
+        let minimumStableMs = max(vadSilenceCommitDeadlineMs, 160)
         guard stableForMs >= minimumStableMs else {
             return false
         }
 
-        let maxDraftLength = text.containsCJKCharacters ? 14 : 28
+        let maxDraftLength = text.containsCJKCharacters ? 80 : 200
         return text.count <= maxDraftLength
     }
 
@@ -3057,17 +3068,17 @@ final class LiveTranscriptionSession: NSObject, @unchecked Sendable {
     ///
     /// Follow ≈ 600 ms · Balanced ≈ 630 ms · Reading ≈ 690 ms.
     private var silenceCommitDeadlineMs: Int {
-        max(600, modeConfig.minSilenceCommitMs + 350)
+        max(380, modeConfig.minSilenceCommitMs + 140)
     }
 
     /// Require a short stable window before promoting a punctuation-ended partial.
     /// This keeps the fast path responsive without freezing a still-revisable boundary.
     private var modernBoundaryCommitStabilityDelayMs: Int {
-        max(160, min(modeConfig.minSilenceCommitMs, 240))
+        max(100, min(modeConfig.minSilenceCommitMs / 2, 140))
     }
 
     private var vadSilenceCommitDeadlineMs: Int {
-        max(280, modeConfig.minSilenceCommitMs)
+        max(180, min(modeConfig.minSilenceCommitMs, 240))
     }
 
     private func scheduleSilenceCommit() {
@@ -3138,11 +3149,17 @@ final class LiveTranscriptionSession: NSObject, @unchecked Sendable {
 
             switch trigger {
             case .asrInactivity:
-                guard let split = committableModernText(in: latestModernText) else {
-                    return
+                if let split = committableModernText(in: latestModernText) {
+                    committedRawText = split.committedRawText
+                    remainingRawText = split.remainingRawText
+                } else {
+                    let trimmedPending = latestModernText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard trimmedPending.count >= 4 else {
+                        return
+                    }
+                    committedRawText = latestModernText
+                    remainingRawText = ""
                 }
-                committedRawText = split.committedRawText
-                remainingRawText = split.remainingRawText
             case .vadOffset:
                 let now = Date()
                 guard canVADCommitModernDraft(latestModernText, at: now) else {
@@ -4388,16 +4405,16 @@ private extension LiveTranscriptionSession {
     static let heldFragmentCheckMs = 300
     /// Characters an unfinished sentence may reach before its start is committed: about
     /// two lines of source text, longer than most spoken sentences.
-    static let runOnDraftLimit = 160
-    static let runOnDraftLimitCJK = 64
+    static let runOnDraftLimit = 52
+    static let runOnDraftLimitCJK = 24
     /// Words left on the draft line when a run-on draft is cut. Fast results revise
     /// their last words and hold the newest back until more speech follows.
-    static let runOnDraftKeptWords = 4
+    static let runOnDraftKeptWords = 2
     static let runOnClauseSeparators: Set<Character> = [",", "，", "、", ";", "；"]
     /// A held fragment is committed on its own after this long with nothing said after it.
     /// It stays visible on the draft line meanwhile, and the next clause can take two
     /// seconds to show up after a pause.
-    static let heldFragmentQuietSeconds: TimeInterval = 3
+    static let heldFragmentQuietSeconds: TimeInterval = 0.7
     /// While speech goes on, a fragment waits for its sentence, which can run long.
     static let maxHeldFragmentSeconds: TimeInterval = 20
     static let recentModernCommitMemory = 8
